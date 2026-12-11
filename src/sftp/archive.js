@@ -4,10 +4,12 @@ import tar from 'tar-stream';
 import yauzl from 'yauzl';
 import CRC32 from 'crc-32';
 import { CODE, FsError, fail } from '../common/errors.js';
-import { REASON, LIMIT } from '../common/constants.js';
+import { REASON } from '../common/constants.js';
 import { resolvePath, inspectPath, checkType } from '../security/path-policy.js';
-import { openFile, readRange, newMeta, mark, tailText } from './read.js';
-import { decodeText } from './text.js';
+import { openFile } from './read.js';
+import { readAll } from './reader.js';
+import { newMeta, mark } from './meta.js';
+import { renderText, tailLines, utf8Boundary } from '../logs/text.js';
 import { ensureDirectory, writeBytes } from './mutate.js';
 
 export function archiveFormat(name) {
@@ -61,7 +63,7 @@ export async function loadArchive(io, absolute, name, security, { content = fals
   try {
     if (size > security.maxArchiveBytes) fail(CODE.LIMIT_EXCEEDED, 'archive.bytes');
     if (size > processingBudget) fail(CODE.LIMIT_EXCEEDED, 'scan.bytes');
-    raw = await readRange(io, handle, 0, size);
+    raw = await readAll(io, handle, 0, size);
     if (raw.length !== size) fail(CODE.INVALID_ARCHIVE, 'source.changed');
   } finally { await io.closeHandle(handle); }
   const entries = [];
@@ -95,7 +97,9 @@ export async function loadArchive(io, absolute, name, security, { content = fals
       parents.add(parent);
     }
     if (!directory && parents.has(name)) fail(CODE.INVALID_ARCHIVE);
-    const entry = { name, type: directory ? 'directory' : 'file', size: entrySize, mode: mode & 0o777 };
+    let type = 'file';
+    if (directory) type = 'directory';
+    const entry = { name, type, size: entrySize, mode: mode & 0o777 };
     entries.push(entry);
     names.set(name, entry.type);
     return entry;
@@ -125,7 +129,9 @@ export async function loadArchive(io, absolute, name, security, { content = fals
           if (type && type !== 0o100000 && type !== 0o040000) fail(CODE.INVALID_ARCHIVE);
           if (record.generalPurposeBitFlag & 1) fail(CODE.UNSUPPORTED_ARCHIVE);
           if (record.compressionMethod !== 0 && record.compressionMethod !== 8) fail(CODE.UNSUPPORTED_ARCHIVE);
-          const entry = add(record.fileName, directory, record.uncompressedSize, mode || 0o644);
+          // Host system 3 stores Unix mode bits, including an explicit 000.
+          const unix = (record.versionMadeBy >>> 8) === 3;
+          const entry = add(record.fileName, directory, record.uncompressedSize, unix ? mode : (mode || 0o644));
           if (wanted(entry)) selected.push({ entry, record });
         }
         for (const { entry, record } of selected) {
@@ -201,25 +207,25 @@ export async function readArchive(io, absolute, args, security) {
   else if (files.length > 1) fail(CODE.INVALID_ARGUMENT, 'entry.required');
   if (!entry) fail(CODE.NOT_FOUND);
   if (args.mode === 'tail') {
-    let position = entry.size;
-    let inspected = 0;
-    let newlines = 0;
-    while (position > 0 && inspected < security.maxReadBytes && newlines <= args.lines) {
-      const length = Math.min(LIMIT.CHUNK, security.maxReadBytes - inspected, position);
-      position -= length; inspected += length;
-      for (const byte of entry.content.subarray(position, position + length)) if (byte === 10) newlines++;
-    }
-    const tail = tailText(entry.content.subarray(position), position > 0, args.lines, meta);
-    return { data: { path: args.path, entry: entry.name, ...tail }, meta };
+    const start = Math.max(0, entry.size - args.maxBytes);
+    const tail = tailLines(entry.content.subarray(start), entry.content[start - 1], args.lines);
+    if (tail.short) mark(meta, REASON.READ);
+    return { data: { path: args.path, entry: entry.name, content: tail.content, linesReturned: tail.linesReturned }, meta };
   }
-  const end = Math.min(entry.size, args.offset + args.maxBytes);
-  const bytes = entry.content.subarray(args.offset, end);
-  const content = decodeText(bytes, { partialEnd: end < entry.size, offset: args.offset });
-  const bytesReturned = Buffer.byteLength(content);
-  if (bytes.length && !bytesReturned) fail(CODE.INVALID_ARGUMENT);
-  const nextOffset = args.offset + bytesReturned;
-  if (nextOffset < entry.size) mark(meta, REASON.READ);
-  return { data: { path: args.path, entry: entry.name, content, encoding: 'utf-8', bytesReturned, nextOffset, eof: nextOffset >= entry.size }, meta };
+  const offset = Math.min(args.offset, entry.size);
+  let end = Math.min(entry.size, offset + args.maxBytes);
+  if (end < entry.size) {
+    const newline = entry.content.subarray(offset, end).lastIndexOf(10);
+    if (newline !== -1) end = offset + newline + 1;
+    else end = utf8Boundary(entry.content, end);
+  }
+  if (end === offset && offset < entry.size) fail(CODE.INVALID_ARGUMENT, 'maxBytes');
+  const bytes = entry.content.subarray(offset, end);
+  if (utf8Boundary(entry.content, offset) !== offset) fail(CODE.INVALID_ARGUMENT, 'offset');
+  const rendered = renderText(bytes);
+  if (rendered.invalid) meta.invalidUtf8 = true;
+  if (end < entry.size) mark(meta, REASON.READ);
+  return { data: { path: args.path, entry: entry.name, offset, nextOffset: end, eof: end >= entry.size, encoding: 'utf-8', bytesReturned: bytes.length, content: rendered.text }, meta };
 }
 
 async function inspectFuture(io, absolute, boundary, plannedDirectories) {

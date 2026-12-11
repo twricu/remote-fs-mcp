@@ -59,11 +59,11 @@ test('npm/npx consumer acceptance from an empty directory', { timeout: 240000 },
       assert.equal((await call('list_mounts', {})).data.mounts.length, 1);
       assert.equal(fixture.connectionCount(), 0);
       const listed = await call('list_directory', params());
-      assert.ok(listed.data.entries.some((entry) => entry.name === 'a.txt'));
+      assert.ok(listed.data.entries.some((entry) => entry.path === 'a.txt'));
       assert.equal((await call('stat_file', params('a.txt'))).data.size, 23);
       assert.equal((await call('read_file', params('a.txt'))).data.content, 'first\nHello world\nlast\n');
       assert.equal((await call('tail_file', { ...params('a.txt'), lines: 1 })).data.content, 'last\n');
-      const search = await call('search_files', { ...params(), keyword: 'Hello' });
+      const search = await call('search_files', { ...params(), keywords: ['Hello'] });
       assert.deepEqual(search.data.matches.map((match) => [match.path, match.line]).sort(), [['a.txt', 2], ['sub/deep.txt', 1]]);
       for (const [name, args, code] of [
         ['read_file', params('../secret'), 'PATH_OUT_OF_SCOPE'],

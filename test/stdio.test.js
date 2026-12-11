@@ -29,7 +29,7 @@ test('SDK stdio discovers twelve scoped tools, marks mutations and enforces defa
   const mounts = await client.callTool({ name: 'list_mounts', arguments: {} });
   assert.equal(mounts.structuredContent.ok, true);
   assert.equal(fixture.connectionCount(), 0);
-  for (const [name, args] of [['list_directory', params()], ['stat_file', params('a.txt')], ['read_file', params('a.txt')], ['tail_file', params('a.txt')], ['search_files', { ...params(), keyword: 'Hello' }]]) {
+  for (const [name, args] of [['list_directory', params()], ['stat_file', params('a.txt')], ['read_file', params('a.txt')], ['tail_file', params('a.txt')], ['search_files', { ...params(), keywords: ['Hello'] }]]) {
     const result = await client.callTool({ name, arguments: args });
     assert.equal(result.structuredContent.ok, true, JSON.stringify(result));
     assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);

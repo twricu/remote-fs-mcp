@@ -46,12 +46,7 @@ test('write rejects byte overflow, malformed content and unsafe paths before con
 
 test('write verifies the opened handle before truncating a replaced special file', async () => {
   const fixture = enabled();
-  const original = fixture.service.open;
-  fixture.service.open = async (...args) => {
-    const io = await original(...args);
-    io.channel.fstat = (_handle, callback) => queueMicrotask(() => callback(null, attrs({ type: 'fifo' })));
-    return io;
-  };
+  fixture.patch((channel) => { channel.fstat = (_handle, callback) => queueMicrotask(() => callback(null, attrs({ type: 'fifo' }))); });
   const before = Buffer.from(fixture.nodes.get('/mnt/logs/a.txt').content);
   const result = await fixture.service.run('write_file', { ...params('a.txt'), content: 'no', mode: 'overwrite' });
   assert.equal(result.error.code, 'NOT_REGULAR_FILE');
@@ -90,12 +85,7 @@ test('move across mounts checks write on both sides and requires explicit overwr
 });
 test('unsupported atomic replacement never falls back to deleting the target', async () => {
   const fixture = enabled();
-  const original = fixture.service.open;
-  fixture.service.open = async (...args) => {
-    const io = await original(...args);
-    io.channel.ext_openssh_rename = () => { throw new Error('Server does not support this extended request'); };
-    return io;
-  };
+  fixture.patch((channel) => { channel.ext_openssh_rename = () => { throw new Error('Server does not support this extended request'); }; });
   const before = Buffer.from(fixture.nodes.get('/mnt/logs/a.txt').content);
   const result = await fixture.service.run('move_path', { ...params('unicode'), destinationPath: 'a.txt', overwrite: true });
   assert.equal(result.error.code, 'UNSUPPORTED_OPERATION');
@@ -128,12 +118,7 @@ test('recursive deletion validates every child and budget before changing anythi
 
 test('a failed write reports possible changes instead of silently inviting retries', async () => {
   const fixture = enabled();
-  const original = fixture.service.open;
-  fixture.service.open = async (...args) => {
-    const io = await original(...args);
-    io.channel.write = (_handle, _buffer, _offset, _length, _position, callback) => queueMicrotask(() => callback(new Error('private upstream detail')));
-    return io;
-  };
+  fixture.patch((channel) => { channel.write = (_handle, _buffer, _offset, _length, _position, callback) => queueMicrotask(() => callback(new Error('private upstream detail'))); });
   const result = await fixture.service.run('write_file', { ...params('created'), content: 'payload' });
   assert.equal(result.ok, false);
   assert.equal(result.meta.mayHaveChanged, true);

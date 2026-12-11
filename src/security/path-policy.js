@@ -3,7 +3,7 @@ import { CODE, fail } from '../common/errors.js';
 import { LIMIT } from '../common/constants.js';
 
 function validSegments(value) {
-  if (!value.isWellFormed() || Buffer.byteLength(value) > LIMIT.PATH_BYTES || /[\\\0\uFFFD]/u.test(value)) return false;
+  if (!value.isWellFormed() || Buffer.byteLength(value) > LIMIT.PATH_BYTES || /[\\\0�]/u.test(value)) return false;
   const parts = value.split('/');
   return parts.every((part) => part !== '.' && part !== '..');
 }
@@ -25,20 +25,23 @@ export function resolvePath(mount, relative) {
 export function safeName(name) {
   return typeof name === 'string' && name.length > 0 && name !== '.' && name !== '..' && !name.includes('/') && validSegments(name);
 }
+// lstat every segment from the remote root. Requests are pipelined, so the
+// cost is one round trip regardless of depth; results are judged in order.
 export async function inspectPath(io, absolute, expected, { allowMissing = false } = {}) {
-  const parts = absolute.split('/').filter(Boolean);
+  const chain = ['/'];
   let current = '';
-  let attrs = await io.call('lstat', '/');
-  checkType(attrs, 'directory');
-  for (let index = 0; index < parts.length; index++) {
-    current += `/${parts[index]}`;
-    try { attrs = await io.call('lstat', current); }
-    catch (error) {
-      if (allowMissing && index === parts.length - 1 && error.code === CODE.NOT_FOUND) return null;
-      throw error;
+  for (const part of absolute.split('/').filter(Boolean)) { current += `/${part}`; chain.push(current); }
+  const results = await Promise.all(chain.map((target) => io.call('lstat', target).then((attrs) => ({ attrs }), (error) => ({ error }))));
+  let attrs;
+  for (let index = 0; index < results.length; index++) {
+    const last = index === results.length - 1;
+    if (results[index].error) {
+      if (allowMissing && last && index > 0 && results[index].error.code === CODE.NOT_FOUND) return null;
+      throw results[index].error;
     }
+    attrs = results[index].attrs;
     if (attrs.isSymbolicLink()) fail(CODE.SYMLINK_DENIED);
-    if (index < parts.length - 1) checkType(attrs, 'directory');
+    if (!last) checkType(attrs, 'directory');
   }
   checkType(attrs, expected);
   return attrs;

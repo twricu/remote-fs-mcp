@@ -8,7 +8,8 @@ import ssh2 from 'ssh2';
 import { MockChannel, tree } from './mock.js';
 import { testKey } from './keys.js';
 function bridge(sftp, nodes, calls) {
-  const backend = new MockChannel(nodes, calls);
+  // OpenSSH returns about 100 names per READDIR response.
+  const backend = new MockChannel(nodes, calls, { readdirBatch: 100 });
   const status = (id, error) => sftp.status(id, error?.code ?? 4);
   sftp.on('LSTAT', (id, file) => backend.lstat(file, (error, attrs) => { if (error) status(id, error); else sftp.attrs(id, attrs); }));
   sftp.on('OPEN', (id, file, flags, attrs) => {
@@ -59,6 +60,7 @@ export async function loopback(t) {
   const calls = [];
   const nodes = tree();
   let connectionCount = 0;
+  let channelCount = 0;
   server = new ssh2.Server({ hostKeys: [key.pem] }, (client) => {
     connectionCount++;
     clients.add(client);
@@ -74,7 +76,7 @@ export async function loopback(t) {
       const session = accept();
       session.on('exec', (_accept, reject) => reject());
       session.on('shell', (_accept, reject) => reject());
-      session.on('sftp', (acceptSftp) => bridge(acceptSftp(), nodes, calls));
+      session.on('sftp', (acceptSftp) => { channelCount++; bridge(acceptSftp(), nodes, calls); });
     }));
   });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
@@ -106,5 +108,5 @@ export async function loopback(t) {
     await writeFile(file, stringify(config(auth, permissions)), { mode: 0o600 });
     return file;
   }
-  return { directory, password, keyFile, key, port, knownHosts, endpoint, config, writeConfig, calls, nodes, connectionCount: () => connectionCount };
+  return { directory, password, keyFile, key, port, knownHosts, endpoint, config, writeConfig, calls, nodes, connectionCount: () => connectionCount, channelCount: () => channelCount };
 }

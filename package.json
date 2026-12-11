@@ -1,6 +1,6 @@
 {
   "name": "remote-fs-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Mount-scoped SSH/SFTP filesystem MCP server with configurable read, write and delete permissions",
   "repository": {
     "type": "git",

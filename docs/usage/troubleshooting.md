@@ -35,7 +35,7 @@ sftp -o StrictHostKeyChecking=ask -P 22 deploy@192.0.2.10
 | `PATH_OUT_OF_SCOPE` / `SYMLINK_DENIED` | 规范相对路径，以及从远端根到目标的任意链接段 |
 | `NOT_FOUND` | 目标不存在或读取过程中已被移走 |
 | `NOT_REGULAR_FILE` / `NOT_DIRECTORY` | 目标类型与所需操作不符，特殊文件不受支持 |
-| `UNSUPPORTED_CONTENT` | 所读范围包含 NUL 或无效 UTF-8 |
+| `UNSUPPORTED_CONTENT` | 文件开头 8 KiB 含 NUL（二进制，可改用 encoding=base64）；或指定了 since/until 但识别不出时间戳 |
 | `TIMEOUT` / `LIMIT_EXCEEDED` | 缩小范围、检查队列或在合法范围内调整限额 |
 | `CANCELLED` | 客户端已取消或服务器正在关闭 |
 | `REMOTE_ERROR` | SSH/SFTP 不可用、断线或无法安全映射的错误；不会回退到远端命令 |
@@ -47,7 +47,11 @@ sftp -o StrictHostKeyChecking=ask -P 22 deploy@192.0.2.10
 
 先检查起始目录、maxDepth、大小写选项、`meta.truncated`、reasons 和跳过计数。maxDepth=0 只搜索该目录的直接子文件；如果日志在子目录中，应修改搜索起点或深度。
 
-普通文件扫描由 maxScanBytes 控制（默认合计 256 MiB），不受读取响应上限 maxReadBytes 限制。扫描被截断、长行被跳过或文件不可读时，空结果不能解释为完整目录没有匹配。压缩日志可设置 includeArchives=true，或用 read_archive 浏览/读取/tail；超出单归档预算、损坏或不支持的归档会跳过并标记不完整。read_file 的 nextOffset 可继续读取，查看大日志末尾可用 tail_file；search_files 本身不提供分页或索引。
+单次搜索最多扫描 maxScanBytes（默认 1 GiB），预算用尽、接近超时或断线时，有 cursor 即可续扫；若 skipped.gzipScanLimit 非零，则需提高预算或拆分 gzip 才能搜索其剩余内容；返回 cursor 时空结果不代表没有匹配。.gz 日志默认搜索；tar/zip 成员需要 includeArchives=true。时间窗口搜索没有结果时，检查 skipped.noTimestamp（识别不出时间戳）、skipped.outsideTime（整个文件在窗口外）和 time_order（时间乱序，已全量扫描）。超出单归档预算、损坏或不支持的归档会跳过并标记不完整。
+
+## 速度慢
+
+先看 meta.bytesRead 和 scanBytes：全量扫描受带宽限制，百兆链路约每秒 10 MiB。能缩小范围时优先用 since/until，它通常只读取窗口附近的数据；用 filePattern 或 list_directory 的 sort=mtime 先找到相关文件。output=count 适合先看分布再取正文。connection.compression 在慢速链路上应保持开启。
 
 ## 修改操作失败
 

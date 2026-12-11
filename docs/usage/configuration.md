@@ -23,6 +23,7 @@
 | connection.port | 1–65535，默认 22 |
 | connection.auth | 默认 {type: auto} |
 | connection.knownHostsFile | 默认 ~/.ssh/known_hosts，必须存在且可解析 |
+| connection.compression | 默认 true，向服务器请求 SSH zlib 压缩；服务器不支持时自动不压缩 |
 | mounts[].id | 所属服务器内唯一，格式与 serverId 相同 |
 | mounts[].path | 规范的 POSIX 绝对目录；允许 /root 等路径，不能直接为 / |
 | mounts[].permissions | 默认 [read]；可选 read、write、delete，不能显式为空或重复 |
@@ -81,7 +82,7 @@ security 整段可省略，所有数值为整数。1 MiB = 1048576 字节，1 Gi
 | maxReadBytes | 4194304（4 MiB） | 1–16777216（16 MiB） |
 | maxWriteBytes | 16777216（16 MiB） | 1–1073741824（1 GiB） |
 | maxSearchResults | 1000 | 1–10000 |
-| maxScanBytes | 268435456（256 MiB） | 1–8589934592（8 GiB） |
+| maxScanBytes | 1073741824（1 GiB） | 1–8589934592（8 GiB） |
 | maxSearchDepth | 16 | 0–256 |
 | maxDirectoryEntries | 10000 | 1–1000000 |
 | maxOperationEntries | 100000 | 1–10000000 |
@@ -92,13 +93,20 @@ security 整段可省略，所有数值为整数。1 MiB = 1048576 字节，1 Gi
 | operationTimeoutMs | 60000 | 1000–3600000，包含排队、建连、校验与 I/O |
 | maxConcurrentOperations | 4 | 1–64 |
 
-- read_file 默认返回 1 MiB，可请求到 maxReadBytes，用 nextOffset 继续；文件总大小不受此值限制。tail 使用同一读取预算。
-- 搜索的普通文件只受剩余总扫描预算限制，不受 maxReadBytes 限制。包括归档时还计入展开内容；超大单行按 maxLineBytes 处理并标记跳过。
+- read_file 和 tail_file 默认返回 64 KiB，可请求到 maxReadBytes，用 nextOffset 继续；文件总大小不受此值限制。默认值按 Agent 上下文设计，客户端通常会截断更大的工具输出。
+- 搜索单次最多扫描 maxScanBytes，不受 maxReadBytes 限制；普通日志用尽预算时可按 cursor 继续。gzip 续页需从头解压，单文件超过整次预算时以 skipped.gzipScanLimit 标记未扫描后缀。.gz 日志和归档按解压后的字节计。带 since/until 的大文件只扫描时间窗口附近，通常远小于文件大小。
+- maxLineBytes 是单行或单条记录的检查上限：超出部分不缓存也不匹配，结果标记 line_limit，行号不受影响。
 - write_file 的上限是 UTF-8/base64 解码后的字节数；空正文允许。解压写入使用 maxExtractBytes，另有条目预算。
 - 目录列表默认一页 200 项，可用 nextOffset 继续；搜索、递归移动/删除校验和归档有 maxOperationEntries 总条目预算，包含空文件或被跳过的条目。
 - 归档输入受 maxArchiveBytes 限制，展开受 maxExtractBytes 限制。ZIP 浏览不展开正文；读取指定 ZIP 成员只展开该成员。gzip/tar 顺序解析需要处理展开数据，tar 预算包括归档头部。
 - 修改操作不是跨文件事务。超时、取消或 I/O 故障可能已有部分效果，检查错误中的 meta.mayHaveChanged；不会自动重试或用删除来模拟不支持的原子替换。
 
-内部固定限制保留于本地输入和协议开销：YAML/私钥 1 MiB、SSH 配置 256 KiB、known_hosts 4 MiB；路径 4096 UTF-8 字节；关键词与匹配上下文各 4096 字节；序列化响应 64 MiB，等待队列 64。没有额外的小型服务器/挂载数量或路径段数限制，整体配置仍受文件字节预算约束。
+内部固定限制保留于本地输入和协议开销：YAML/私钥 1 MiB、SSH 配置 256 KiB、known_hosts 4 MiB；路径 4096 UTF-8 字节；单个关键词 4096 字节、最多 8 个，搜索游标 8192 字节；序列化响应 64 MiB，等待队列 64。没有额外的小型服务器/挂载数量或路径段数限制，整体配置仍受文件字节预算约束。
+
+## 连接与网络
+
+每台服务器保持一个 SSH 连接和一个共享 SFTP channel，并发工具调用复用它们；被取消或超时的调用会废弃该 channel，下次调用自动新开。连接每 10 秒发送 keepalive，连续 3 次无响应视为断开。断开后的下一次调用自动重连；VPN 中断后第一次使用看似正常的旧连接失败时，会重连一次再报告错误。
+
+compression 默认开启。日志通常可压缩 5–20 倍，在 VPN 或百兆以下链路上，搜索和读取大致按压缩倍数变快。在千兆局域网等带宽充足的链路上，压缩会占用双方 CPU，可能比不压缩慢，此时可设为 false。
 
 响应预算包括 JSON 转义、文本结果和结构化结果；客户端另有消息、上下文和调用超时限制，配置大预算不等于客户端一定能接收同样大的正文。截断与操作细节见[工具参考](../reference/tools.md)。

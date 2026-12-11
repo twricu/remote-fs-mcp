@@ -12,12 +12,14 @@ const MESSAGE = Object.freeze({
   SYMLINK_DENIED: 'Symbolic links are not permitted.', HOST_KEY_REJECTED: 'SSH host key is unknown, changed, revoked or unsupported.',
   AUTH_FAILED: 'SSH authentication failed or is unsupported.', NOT_FOUND: 'Target does not exist.',
   NOT_REGULAR_FILE: 'Target is not a regular file.', NOT_DIRECTORY: 'Target is not a directory.',
-  UNSUPPORTED_CONTENT: 'Only valid UTF-8 text without NUL is supported.', LIMIT_EXCEEDED: 'Resource limit exceeded.',
+  UNSUPPORTED_CONTENT: 'Content is binary or has no usable timestamps for this request.', LIMIT_EXCEEDED: 'Resource limit exceeded.',
   TIMEOUT: 'Operation deadline exceeded.', CANCELLED: 'Operation cancelled.', REMOTE_ERROR: 'Remote operation failed.',
   ALREADY_EXISTS: 'Target already exists.', NOT_EMPTY: 'Directory is not empty.',
   INVALID_ARCHIVE: 'Archive is malformed or contains unsafe entries.', UNSUPPORTED_ARCHIVE: 'Archive format or encryption is not supported.',
   UNSUPPORTED_OPERATION: 'The server does not support this filesystem operation.'
 });
+// ssh2 throws this fixed string when the server lacks an SFTP extension.
+const UNSUPPORTED_EXTENSION = 'Server does not support this extended request';
 
 export class FsError extends Error {
   constructor(code, detail) {
@@ -31,13 +33,18 @@ export class FsError extends Error {
   }
 }
 export function fail(code, detail) { throw new FsError(code, detail); }
+export function connectionLost() {
+  const error = new FsError(CODE.REMOTE_ERROR, 'connection');
+  error.connectionLost = true;
+  return error;
+}
 export function safeError(error) {
   if (error instanceof FsError) return error;
   if (error?.code === 2 || error?.code === 'ENOENT') return new FsError(CODE.NOT_FOUND);
   if (error?.code === 3 || error?.code === 'EACCES') return new FsError(CODE.PERMISSION_DENIED);
   if (error?.code === 11 || error?.code === 'EEXIST') return new FsError(CODE.ALREADY_EXISTS);
   if (error?.code === 18 || error?.code === 'ENOTEMPTY') return new FsError(CODE.NOT_EMPTY);
-  if (error?.code === 8 || error?.code === 'ENOSYS') return new FsError(CODE.UNSUPPORTED_OPERATION);
+  if (error?.code === 8 || error?.code === 'ENOSYS' || error?.message === UNSUPPORTED_EXTENSION) return new FsError(CODE.UNSUPPORTED_OPERATION);
   return new FsError(CODE.REMOTE_ERROR);
 }
 export function errorResult(error) {

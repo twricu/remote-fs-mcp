@@ -11,7 +11,8 @@ const sample = () => ({ version: 1, servers: [{ id: 'test', connection: { host: 
 test('configuration supplies read-only defaults and accepts bounded larger byte budgets', () => {
   const result = parseConfig(stringify(sample()));
   assert.equal(result.security.maxReadBytes, 4194304);
-  assert.equal(result.security.maxScanBytes, 268435456);
+  assert.equal(result.security.maxScanBytes, 1073741824);
+  assert.equal(result.servers[0].connection.compression, true);
   assert.equal(result.security.followSymlinks, false);
   assert.deepEqual(result.servers[0].mounts[0].permissions, ['read']);
   const custom = sample();

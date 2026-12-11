@@ -1,34 +1,66 @@
 import { CODE, fail, FsError, errorResult } from '../common/errors.js';
-import { TOOL } from '../common/constants.js';
+import { MUTATING_TOOLS, TIME, TOOL } from '../common/constants.js';
 import { Operation, Semaphore } from '../security/limits.js';
 import { authorize } from '../security/mount-policy.js';
 import { inspectPath, resolvePath } from '../security/path-policy.js';
 import { audit } from '../security/audit.js';
 import { Connections } from '../ssh/client.js';
-import { openSftp } from '../sftp/operations.js';
-import { metadata, newMeta, readFile, tailFile } from '../sftp/read.js';
-import { fits, listDirectory, searchFiles } from '../sftp/scan.js';
+import { SftpIO } from '../sftp/operations.js';
+import { metadata, newMeta } from '../sftp/meta.js';
+import { readFile, tailFile } from '../sftp/read.js';
+import { listDirectory } from '../sftp/list.js';
+import { searchFiles } from '../sftp/search.js';
 import { toolSchemas } from './schemas.js';
 import { writeContent, writeFile, createDirectory, deletePath, movePath } from '../sftp/mutate.js';
 import { readArchive, extractArchive } from '../sftp/archive.js';
+import { fits } from './output.js';
 
 export class FileService {
-  constructor(config, { connections = new Connections(config.security.connectionTimeoutMs), open = openSftp, log = audit } = {}) {
+  constructor(config, { connections = new Connections(config.security.connectionTimeoutMs), log = audit } = {}) {
     this.config = config;
     this.connections = connections;
-    this.open = open;
     this.log = log;
     this.schemas = toolSchemas(config.security);
     this.semaphore = new Semaphore(config.security.maxConcurrentOperations);
     this.operations = new Set();
     this.closed = false;
   }
+  async dispatch(tool, io, args, authorized, softDeadline) {
+    const { mount, absolute, destination } = authorized;
+    const security = this.config.security;
+    // Read tools inspect the full chain below, which covers the mount itself;
+    // mutating tools verify both mount roots before touching anything.
+    if (MUTATING_TOOLS.has(tool)) {
+      await inspectPath(io, mount.path, 'directory');
+      if (destination) await inspectPath(io, destination.mount.path, 'directory');
+    }
+    if (tool === TOOL.WRITE) return writeFile(io, absolute, args, authorized.bytes);
+    if (tool === TOOL.MKDIR) return createDirectory(io, absolute, args, mount.path);
+    if (tool === TOOL.MOVE) return movePath(io, absolute, destination.absolute, args, security);
+    if (tool === TOOL.DELETE) return deletePath(io, absolute, args, security);
+    if (tool === TOOL.SEARCH) return searchFiles(io, absolute, args, security, { softDeadline });
+    if (tool === TOOL.DIRECTORY) {
+      await inspectPath(io, absolute, 'directory');
+      return listDirectory(io, absolute, args, security);
+    }
+    let expected = 'file';
+    if (tool === TOOL.STAT) expected = undefined;
+    const attrs = await inspectPath(io, absolute, expected);
+    if (tool === TOOL.STAT) return { data: metadata(attrs, args.path), meta: newMeta() };
+    if (tool === TOOL.READ) return readFile(io, absolute, args, security);
+    if (tool === TOOL.TAIL) return tailFile(io, absolute, args, security);
+    if (tool === TOOL.ARCHIVE) return readArchive(io, absolute, args, security);
+    return extractArchive(io, absolute, destination, args, security);
+  }
   async run(tool, params, signal) {
     const started = performance.now();
-    const operation = new Operation(this.config.security.operationTimeoutMs, signal);
+    const timeout = this.config.security.operationTimeoutMs;
+    const operation = new Operation(timeout, signal);
     this.operations.add(operation);
     let release;
+    let lease;
     let io;
+    let searchOperation;
     let args;
     let result;
     try {
@@ -44,50 +76,45 @@ export class FileService {
         for (const server of this.config.servers.values()) {
           for (const mount of server.mounts.values()) mounts.push({ serverId: server.id, mountId: mount.id, permissions: [...mount.permissions] });
         }
-        result = { ok: true, data: { mounts }, meta: newMeta() };
+        result = { ok: true, meta: newMeta(), data: { mounts } };
       } else {
-        const { server, mount, absolute, destination } = authorize(this.config, tool, args);
-        let bytes;
-        if (tool === TOOL.WRITE) bytes = writeContent(args, this.config.security);
+        const authorized = authorize(this.config, tool, args);
+        if (tool === TOOL.WRITE) authorized.bytes = writeContent(args, this.config.security);
         if (tool === TOOL.ARCHIVE && args.entry !== undefined) resolvePath('/archive', args.entry);
         release = await this.semaphore.acquire(operation);
-        const client = await this.connections.get(server, operation);
-        io = await this.open(client, operation);
-        await inspectPath(io, mount.path, 'directory');
-        if (destination) await inspectPath(io, destination.mount.path, 'directory');
-        let output;
-        if (tool === TOOL.WRITE) output = await writeFile(io, absolute, args, bytes);
-        else if (tool === TOOL.MKDIR) output = await createDirectory(io, absolute, args, mount.path);
-        else if (tool === TOOL.MOVE) output = await movePath(io, absolute, destination.absolute, args, this.config.security);
-        else if (tool === TOOL.DELETE) output = await deletePath(io, absolute, args, this.config.security);
-        else {
-          let expected;
-          if (tool === TOOL.DIRECTORY || tool === TOOL.SEARCH) expected = 'directory';
-          else if (tool !== TOOL.STAT) expected = 'file';
-          const attrs = await inspectPath(io, absolute, expected);
-          if (tool === TOOL.DIRECTORY) output = await listDirectory(io, absolute, args, this.config.security);
-          else if (tool === TOOL.STAT) output = { data: metadata(attrs, args.path), meta: newMeta() };
-          else if (tool === TOOL.READ) output = await readFile(io, absolute, args);
-          else if (tool === TOOL.TAIL) output = await tailFile(io, absolute, args, this.config.security);
-          else if (tool === TOOL.ARCHIVE) output = await readArchive(io, absolute, args, this.config.security);
-          else if (tool === TOOL.EXTRACT) output = await extractArchive(io, absolute, destination, args, this.config.security);
-          else output = await searchFiles(io, absolute, args, this.config.security);
-        }
+        lease = await this.connections.lease(authorized.server, operation);
+        // Long scans return a partial result with a cursor before the hard deadline.
+        const softDeadline = started + timeout * TIME.SOFT_DEADLINE_RATIO;
+        if (tool === TOOL.SEARCH) searchOperation = new Operation(softDeadline - performance.now(), operation.signal);
+        io = new SftpIO(lease.channel, searchOperation ?? operation);
+        const output = await this.dispatch(tool, io, args, authorized, softDeadline);
         operation.check();
-        result = { ok: true, ...output };
+        output.meta.bytesRead = io.bytesRead;
+        result = { ok: true, meta: output.meta, data: output.data };
       }
-      if (!fits(result.data, result.meta)) throw new FsError(CODE.LIMIT_EXCEEDED);
+      if (!fits(result)) throw new FsError(CODE.LIMIT_EXCEEDED);
     } catch (error) { result = errorResult(error); }
     finally {
-      if (io) {
-        try { await io.close(); }
+      if (io && io.unusable) { io.detach(); lease.release({ discard: true }); }
+      else if (io && MUTATING_TOOLS.has(tool)) {
+        // Mutations report a failed final close instead of claiming success.
+        let discard = true;
+        try { ({ discard } = await io.close()); }
         catch (_error) { if (result?.ok) result = errorResult(new FsError(CODE.REMOTE_ERROR)); }
-      }
+        lease.release({ discard });
+      } else if (io) {
+        // A search that stops early can leave pipelined reads in flight; the
+        // result does not wait for them. Handles close in the background and
+        // the channel is reused only if it drains in time.
+        const lent = lease;
+        io.close().then(({ discard }) => lent.release({ discard }), () => lent.release({ discard: true }));
+      } else if (lease) lease.release({ discard: true });
       if (release) release();
       if (result?.ok) {
         try { operation.check(); }
         catch (error) { result = errorResult(error); }
       }
+      searchOperation?.dispose();
       operation.dispose();
       this.operations.delete(operation);
     }

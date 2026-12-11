@@ -1,27 +1,58 @@
-import { CODE, FsError, safeError } from '../common/errors.js';
+import { connectionLost, safeError } from '../common/errors.js';
+import { IO } from '../common/constants.js';
 
+// Per-operation view of a (possibly shared) SFTP channel. Every request goes
+// through the operation deadline; late callbacks after cancellation are ignored.
 export class SftpIO {
   constructor(channel, operation) {
     this.channel = channel;
     this.operation = operation;
     this.handles = new Set();
-    this.closing = false;
-    this.abort = () => channel.destroy();
-    this.onClose = () => { if (!this.closing) operation.abort(new FsError(CODE.REMOTE_ERROR)); };
+    this.pending = 0;
+    this.waiters = new Set();
+    this.idle = [];
+    this.broken = null;
+    // Bytes received from the server by this operation (data reads).
+    this.bytesRead = 0;
+    this.onClose = () => {
+      if (!this.broken) this.broken = connectionLost();
+      for (const waiter of this.waiters) waiter.reject(this.broken);
+      this.waiters.clear();
+    };
     channel.on('error', this.onClose);
     channel.on('close', this.onClose);
-    operation.signal.addEventListener('abort', this.abort, { once: true });
-    if (operation.signal.aborted) this.abort();
+  }
+  get readChunk() {
+    const negotiated = this.channel._maxReadLen;
+    if (Number.isInteger(negotiated) && negotiated > 0) return Math.min(negotiated, IO.MAX_READ_CHUNK);
+    return IO.READ_CHUNK;
+  }
+  get writeChunk() {
+    const negotiated = this.channel._maxWriteLen;
+    if (Number.isInteger(negotiated) && negotiated > 0) return Math.min(negotiated, IO.MAX_READ_CHUNK);
+    return IO.WRITE_CHUNK;
+  }
+  settle() {
+    this.pending--;
+    if (this.pending === 0) { for (const resolve of this.idle.splice(0)) resolve(); }
   }
   call(method, ...args) {
     this.operation.check();
+    if (this.broken) return Promise.reject(this.broken);
+    this.pending++;
     const pending = new Promise((resolve, reject) => {
-      this.channel[method](...args, (error, ...values) => {
+      const waiter = { reject };
+      this.waiters.add(waiter);
+      const done = (error, values) => {
+        if (!this.waiters.delete(waiter)) { this.settle(); return; }
+        this.settle();
         if (error?.code === 1 && method === 'readdir') resolve(false);
-        else if (error) reject(safeError(error));
+        else if (error) reject(this.broken ?? safeError(error));
         else if (values.length > 1) resolve(values);
         else resolve(values[0]);
-      });
+      };
+      try { this.channel[method](...args, (error, ...values) => done(error, values)); }
+      catch (error) { done(error, []); }
     });
     return this.operation.wait(pending);
   }
@@ -46,32 +77,32 @@ export class SftpIO {
     this.handles.add(handle);
     return handle;
   }
-  async close() {
-    this.closing = true;
-    this.operation.signal.removeEventListener('abort', this.abort);
-    if (!this.operation.signal.aborted) {
-      const closing = [...this.handles].map((handle) => new Promise((resolve) => {
-        try { this.channel.close(handle, resolve); } catch (_error) { resolve(); }
-      }));
-      let timer;
-      await Promise.race([Promise.all(closing), new Promise((resolve) => { timer = setTimeout(resolve, 100); })]);
-      clearTimeout(timer);
-    }
-    this.handles.clear();
-    this.channel.destroy();
+  drain(timeoutMs) {
+    if (this.pending === 0) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), timeoutMs);
+      this.idle.push(() => { clearTimeout(timer); resolve(true); });
+    });
+  }
+  // True when the channel cannot be reused (lost, or an aborted operation
+  // may still have requests in flight).
+  get unusable() { return Boolean(this.broken) || this.operation.signal.aborted; }
+  detach() {
     this.channel.removeListener('error', this.onClose);
     this.channel.removeListener('close', this.onClose);
-    // Keep a safe error listener for late transport errors.
-    this.channel.on('error', () => {});
   }
-}
-export async function openSftp(client, operation) {
-  const pending = new Promise((resolve, reject) => {
-    client.sftp((error, channel) => {
-      if (error) reject(new FsError(CODE.REMOTE_ERROR));
-      else if (operation.signal.aborted) { channel.destroy(); reject(operation.signal.reason); }
-      else resolve(new SftpIO(channel, operation));
-    });
-  });
-  return operation.wait(pending);
+  // Returns whether the channel must be discarded instead of reused.
+  async close() {
+    let discard = this.unusable;
+    if (!discard) {
+      const handles = [...this.handles];
+      this.handles.clear();
+      try { await Promise.all(handles.map((handle) => this.call('close', handle))); }
+      catch (_error) { discard = true; }
+      if (!discard && !(await this.drain(IO.DRAIN_MS))) discard = true;
+    }
+    if (this.pending > 0) discard = true;
+    this.detach();
+    return { discard };
+  }
 }

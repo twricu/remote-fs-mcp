@@ -8,16 +8,19 @@
 | --- | --- |
 | `test/config.test.js` | 默认 read、/root 与多目录、三类权限、凭据互斥、错误脱敏、来源优先级和 SSH 子集 |
 | `test/known-hosts.test.js` | 精确/哈希匹配、端口/IPv6、撤销优先、有效公钥下的不支持格式拒绝 |
-| `test/tools.test.js` | 读取工具、统一 read 授权、深路径、目录分页、UTF-8、大文件范围读取和独立搜索预算 |
+| `test/tools.test.js` | 统一 read 授权、深路径、目录排序/过滤/递归/分页、按 offset/行号/时间读取、宽松解码、base64、gzip 透明读取和 tail |
+| `test/logs.test.js` | 时间戳格式与年份推断、查询时间与时区比较、字节级查询和大小写折叠（含随机对照）、扫描结果不受分块影响、record 模式、长行、提前停止与乱序 |
+| `test/search.test.js` | 时间窗口与暴力结果一致且只读少量数据、大范围乱序退回全量、游标分页拼接等于全量（普通/gzip/zip/长记录）、游标绑定与篡改拒绝、文件变化检测、count 与时间线、软超时和断线续扫 |
+| `test/reader.test.js` | 流水线读取在乱序完成和服务端读取上限下的字节正确性、读取长度学习、窗口爬升、扫描预算与提前 EOF |
 | `test/mutate.test.js` | 创建/覆盖/追加、mkdir、跨挂载移动、单独 delete 权限、递归预校验和部分修改提示 |
-| `test/archive.test.js` | gzip/tar/tar.gz/zip 的读/tail/解压、路径/链接/CRC/炸弹拒绝、ZIP 成员选择和压缩日志搜索 |
+| `test/archive.test.js` | gzip/tar/tar.gz/zip 的读/tail/解压、路径/链接/CRC/炸弹拒绝、ZIP 成员选择、gzip 默认搜索与 tar/zip 成员搜索 |
 | `test/limits.test.js` | 扫描和输出预算、空/特殊文件计数、并发队列、取消、迟到回调与断线恢复 |
-| `test/ssh.test.js` | 本机真实 SSH 握手、认证方式、密钥拒绝、共享连接和多服务器作用域 |
+| `test/ssh.test.js` | 本机真实 SSH 握手、认证方式、密钥拒绝、共享连接与共享 SFTP channel、超时后废弃 channel、多服务器作用域 |
 | `test/stdio.test.js` | 官方 SDK 发现十二工具及修改注解、默认只读、真实 SFTP 写入/追加/移动/解压/删除、4 MiB 传输、旧协议与取消 |
 
 单元/mock 测试不访问外部网络。回环集成使用 ssh2.Server，仅监听 `127.0.0.1` 随机端口和临时 Agent 端点；它验证真实 SSH/SFTP 协议，文件后端使用可控的内存树，不能代替所有 OpenSSH/OS 行为。
 
-密钥和密码在运行时生成并清理，不读取开发者的私钥或 Agent，不连接个人配置中的服务器。临时身份生成与模拟文件系统分别位于 `test/helpers/`，避免基础单元测试依赖完整网络夹具。
+日志测试数据全部由测试代码合成，不使用真实业务日志。密钥和密码在运行时生成并清理，不读取开发者的私钥或 Agent，不连接个人配置中的服务器。临时身份生成与模拟文件系统分别位于 `test/helpers/`，避免基础单元测试依赖完整网络夹具。
 
 ## 运行
 

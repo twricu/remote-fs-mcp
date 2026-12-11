@@ -1,8 +1,8 @@
 import path from 'node:path';
 import { CODE, fail } from '../common/errors.js';
-import { LIMIT } from '../common/constants.js';
+import { IO } from '../common/constants.js';
 import { inspectPath, safeName, checkType } from '../security/path-policy.js';
-import { newMeta } from './read.js';
+import { newMeta } from './meta.js';
 
 export function writeContent(args, security) {
   let bytes;
@@ -40,9 +40,22 @@ export async function writeBytes(io, absolute, bytes, mode = 'create', permissio
       offset = current.size;
     }
     else if (attrs) await io.mutate('fsetstat', handle, { size: 0 });
-    for (let index = 0; index < bytes.length; index += LIMIT.CHUNK) {
-      const length = Math.min(LIMIT.CHUNK, bytes.length - index);
-      await io.mutate('write', handle, bytes, index, length, offset + index);
+    const chunk = io.writeChunk;
+    if (mode === 'append') {
+      // O_APPEND writes land at EOF in arrival order; keep them sequential.
+      for (let index = 0; index < bytes.length; index += chunk) {
+        await io.mutate('write', handle, bytes, index, Math.min(chunk, bytes.length - index), offset + index);
+      }
+    } else {
+      // Positioned writes are independent, so several stay in flight.
+      const inflight = [];
+      for (let index = 0; index < bytes.length; index += chunk) {
+        const request = io.mutate('write', handle, bytes, index, Math.min(chunk, bytes.length - index), offset + index);
+        request.catch(() => {});
+        inflight.push(request);
+        if (inflight.length * chunk >= IO.WRITE_WINDOW) await inflight.shift();
+      }
+      await Promise.all(inflight);
     }
   } finally { await io.closeHandle(handle); }
 }

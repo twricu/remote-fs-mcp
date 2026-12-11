@@ -92,3 +92,22 @@ for (const mode of ['direct', 'environment']) test(`encrypted private key with $
   else auth.passphraseEnv = 'INCORRECT_PHRASE';
   await assert.rejects(loadConfig(await fixture.writeConfig(auth), { env: { INCORRECT_PHRASE: 'incorrect' } }), { code: 'AUTH_FAILED' });
 });
+
+test('operations share one SFTP channel and a timed-out operation retires it', { timeout: 15000 }, async (t) => {
+  const fixture = await loopback(t);
+  const data = fixture.config();
+  data.security = { connectionTimeoutMs: 1000, operationTimeoutMs: 1000 };
+  const file = path.join(fixture.directory, 'shared.yaml');
+  await writeFile(file, stringify(data));
+  const service = new FileService(await loadConfig(file, { env: {} }), { log() {} });
+  t.after(() => service.close());
+  for (let index = 0; index < 3; index++) assert.equal((await service.run('read_file', params('a.txt'))).ok, true);
+  const parallel = await Promise.all([service.run('stat_file', params('a.txt')), service.run('list_directory', params()), service.run('search_files', { ...params(), keywords: ['Hello'] })]);
+  assert.ok(parallel.every((result) => result.ok));
+  assert.equal(fixture.channelCount(), 1);
+  fixture.nodes.set('/mnt/logs/stuck', { type: 'file', content: Buffer.from('never'), hangRead: true });
+  assert.equal((await service.run('read_file', params('stuck'))).error.code, 'TIMEOUT');
+  assert.equal((await service.run('read_file', params('a.txt'))).data.content, 'first\nHello world\nlast\n');
+  assert.equal(fixture.channelCount(), 2);
+  assert.equal(fixture.connectionCount(), 1);
+});

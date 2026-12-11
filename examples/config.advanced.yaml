@@ -14,6 +14,8 @@ servers:
         # 加密私钥：增加 passphrase: "REPLACE_WITH_PASSPHRASE"
         # 或 passphraseEnv: LOGS_SSH_KEY_PASSPHRASE，二者互斥。
       knownHostsFile: ~/.ssh/known_hosts # 可省略；必须先核验并登记主机密钥。
+      # SSH 压缩默认开启，VPN 和慢速链路上传输日志更快；千兆局域网可设为 false。
+      compression: true
     mounts:
       - id: logs
         path: /srv/app/logs
@@ -48,17 +50,17 @@ servers:
 # 数值使用整数字节/毫秒，不接受 "4MiB"、"60s" 字符串。
 security:
   followSymlinks: false # 固定为 false，任意路径段的链接均拒绝。
-  # read_file 可请求的返回上限及 tail 读取预算；默认请求仍为 1 MiB。
+  # read_file/tail_file 可请求的返回上限；默认请求为 64 KiB。
   # 不限制文件总大小，也不限制 search_files 的单文件扫描量。接受 1–16 MiB。
   maxReadBytes: 4194304
   # 单次 write_file 解码后的正文上限，默认 16 MiB；接受 1–1 GiB。
   # 解压另受 maxExtractBytes 限制，不受此正文参数限制。
   maxWriteBytes: 16777216
-  # 单次搜索最多返回 1000 条匹配，工具默认请求 100 条；接受 1–10000。
+  # 单次搜索最多返回 1000 条匹配，工具默认请求 50 条；接受 1–10000。
   maxSearchResults: 1000
-  # 搜索总预算默认 256 MiB，接受 1–8 GiB。
-  # 普通日志按读取量计；包含归档时还计入展开量，防止压缩数据绕过扫描预算。
-  maxScanBytes: 268435456
+  # 单次搜索的扫描预算默认 1 GiB，接受 1–8 GiB；用尽时返回 cursor 继续。
+  # .gz 和归档按解压后的字节计，防止压缩数据绕过扫描预算。
+  maxScanBytes: 1073741824
   # 默认最多搜索 16 层子目录；0 只搜索直接子文件。接受 0–256。
   maxSearchDepth: 16
   # 每个目录的检查预算与列表 limit 上限，默认 10000；接受 1–1000000。
@@ -72,7 +74,7 @@ security:
   # 单次归档处理最多展开 256 MiB，接受 1–2 GiB，防止解压炸弹。
   # ZIP 目录浏览不展开正文；读取指定 ZIP 成员不会展开其他成员。
   maxExtractBytes: 268435456
-  # 搜索的单行缓冲默认 1 MiB，适用于较长的 JSON 日志；接受 1–16 MiB。
+  # 单行或单条记录的检查上限，默认 1 MiB，超出部分不匹配；接受 1–16 MiB。
   maxLineBytes: 1048576
   # 建连最多等待 10 秒，接受 1000–300000；不能大于操作超时。
   connectionTimeoutMs: 10000

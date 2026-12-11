@@ -79,7 +79,7 @@ export async function loadConfig(configFile, { env = process.env, home = os.home
     if (!hostSchema.safeParse(host).success || !username || !Number.isInteger(port) || port < 1 || port > 65535) fail(CODE.CONFIG_INVALID, 'connection');
     const records = parseKnownHosts(localText(await readBounded(localPath(connection.knownHostsFile, base, home), LIMIT.KNOWN_HOSTS, 'knownHostsFile'), 'knownHosts.encoding'));
     const methods = await prepareAuth(connection.auth, ssh, { env, base, home });
-    servers.set(server.id, { id: server.id, host, port, username, methods, verifier: createVerifier(records, host, port), mounts: new Map(server.mounts.map((mount) => [mount.id, mount])) });
+    servers.set(server.id, { id: server.id, host, port, username, methods, compression: connection.compression, verifier: createVerifier(records, host, port), mounts: new Map(server.mounts.map((mount) => [mount.id, mount])) });
   }
   return { servers, security: config.security };
 }

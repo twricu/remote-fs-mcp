@@ -26,7 +26,7 @@ servers:
         # 还要允许删除文件/目录：permissions: [read, write, delete]
         # write 不隐含 delete；默认示例不启用修改和删除。
 
-# 默认：read_file 每次返回 1 MiB，可请求到 4 MiB；大文件使用 nextOffset 分段读取。
-# 搜索有独立的 256 MiB 总扫描预算，不再把单文件扫描限制为读取响应的 4 MiB。
+# 默认：read_file 每次返回 64 KiB，可请求到 4 MiB；大文件使用 nextOffset 分段读取。
+# 搜索单次最多扫描 1 GiB，用尽时返回 cursor 继续；可按 since/until 只扫描时间窗口。
 # 归档支持 gzip、tar、tar.gz/tgz、zip；read_archive 无须先在服务器上解压。
 # 可调资源预算及多目录示例见 config.advanced.yaml。1 MiB = 1048576 字节。

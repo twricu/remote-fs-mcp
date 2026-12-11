@@ -125,26 +125,47 @@ test('archive entry budgets and unsupported formats fail clearly without writes'
   assert.equal(data.nodes.has('/mnt/logs/out'), false);
 });
 
-test('search can select filenames and inspect gzip/zip log contents without extracting', async () => {
+test('search reads gzip logs transparently and tar/zip members only when asked, without extracting', async () => {
   const data = fixture('log.gz', gzipSync(Buffer.from('archive-only needle\n')));
   data.nodes.set('/mnt/logs/log.zip', { type: 'file', content: await zipBytes([{ name: 'inside.log', content: 'archive-only needle\n' }]) });
-  const plain = await data.service.run('search_files', { ...params(), keyword: 'archive-only', filePattern: 'log.*' });
-  assert.equal(plain.data.matches.length, 0);
-  const result = await data.service.run('search_files', { ...params(), keyword: 'archive-only', filePattern: 'log.*', includeArchives: true });
-  assert.equal(result.data.matches.length, 2);
-  assert.deepEqual(result.data.matches.map((match) => match.entry).sort(), ['inside.log', 'log']);
-  assert.ok(result.meta.scanBytes > result.meta.bytesRead);
+  const plain = await data.service.run('search_files', { ...params(), keywords: ['archive-only'], filePattern: 'log.*' });
+  assert.deepEqual(plain.data.matches.map((match) => [match.path, match.entry, match.line]), [['log.gz', undefined, 1]]);
+  const result = await data.service.run('search_files', { ...params(), keywords: ['archive-only'], filePattern: 'log.*', includeArchives: true });
+  assert.deepEqual(result.data.matches.map((match) => [match.path, match.entry]), [['log.gz', undefined], ['log.zip', 'inside.log']]);
+  assert.equal(result.meta.filesScanned, 2);
   assert.equal(data.calls.some((call) => call.method === 'mkdir'), false);
   data.nodes.set('/mnt/logs/中文😀.log', { type: 'file', content: Buffer.from('unicode marker\n') });
-  const unicode = await data.service.run('search_files', { ...params(), keyword: 'unicode marker', filePattern: '???.log' });
+  const unicode = await data.service.run('search_files', { ...params(), keywords: ['unicode marker'], filePattern: '???.log' });
   assert.equal(unicode.data.matches[0].path, '中文😀.log');
 });
 test('search skips an over-budget archive and still searches ordinary files', async () => {
-  const data = fixture('large.gz', gzipSync(Buffer.from('compressed text')), { security: { maxArchiveBytes: 1 } });
+  const data = fixture('large.zip', await zipBytes([{ name: 'inside.log', content: 'find-this-marker\n'.repeat(100) }]), { security: { maxArchiveBytes: 64 } });
   data.nodes.set('/mnt/logs/ordinary.log', { type: 'file', content: Buffer.from('find-this-marker\n') });
-  const result = await data.service.run('search_files', { ...params(), keyword: 'find-this-marker', includeArchives: true });
-  assert.equal(result.data.matches.length, 1);
+  const result = await data.service.run('search_files', { ...params(), keywords: ['find-this-marker'], includeArchives: true });
+  assert.deepEqual(result.data.matches.map((match) => match.path), ['ordinary.log']);
   assert.equal(result.meta.skipped.archiveLimit, 1);
-  assert.equal(result.meta.truncated, true);
+  assert.ok(result.meta.reasons.includes('skipped_error'));
   assert.ok(result.meta.scanBytes < data.config.security.maxScanBytes);
+});
+
+test('extracting a Unix ZIP preserves explicit zero file permissions', async () => {
+  const data = fixture('zero.zip', await zipBytes([{ name: 'private', content: 'original', mode: 0o100000 }]));
+  const result = await data.service.run('extract_archive', { ...params('zero.zip'), destinationPath: 'out' });
+  assert.equal(result.ok, true);
+  const file = data.nodes.get('/mnt/logs/out/private');
+  assert.equal(file.permissions, 0);
+  assert.equal(file.content.toString(), 'original');
+});
+
+test('archive members share lenient read offsets and exact line-aligned tail windows', async () => {
+  const bytes = Buffer.concat([Buffer.from('a\n'), Buffer.from([0x80]), Buffer.from('\nlast\n')]);
+  const data = fixture('boundaries.zip', await zipBytes([{ name: 'member', content: bytes }]));
+  const args = { ...params('boundaries.zip'), mode: 'read' };
+  const page = await data.service.run('read_archive', { ...args, maxBytes: 2 });
+  const next = await data.service.run('read_archive', { ...args, offset: page.data.nextOffset });
+  assert.equal(next.data.content, '�\nlast\n');
+  assert.ok(next.meta.invalidUtf8);
+  const tail = await data.service.run('read_archive', { ...args, mode: 'tail', lines: 1, maxBytes: 5 });
+  assert.equal(tail.data.content, 'last\n');
+  assert.equal(tail.meta.truncated, false);
 });

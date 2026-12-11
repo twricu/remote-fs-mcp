@@ -31,7 +31,7 @@ export const configSchema = z.strictObject({
   version: z.literal(1),
   servers: z.array(z.strictObject({
     id: idSchema,
-    connection: z.strictObject({ host: hostSchema, port: integer(1, 65535).optional(), username: text.optional(), auth: auth.default({ type: 'auto' }), knownHostsFile: text.default('~/.ssh/known_hosts') }),
+    connection: z.strictObject({ host: hostSchema, port: integer(1, 65535).optional(), username: text.optional(), auth: auth.default({ type: 'auto' }), knownHostsFile: text.default('~/.ssh/known_hosts'), compression: z.boolean().default(true) }),
     mounts: z.array(z.strictObject({ id: idSchema, path: text, permissions: z.array(z.enum(Object.values(PERMISSIONS))).min(1).max(Object.keys(PERMISSIONS).length).refine((values) => new Set(values).size === values.length).default([...READ_ONLY_PERMISSIONS]) })).min(1)
   })).min(1),
   security: securitySchema.prefault({})

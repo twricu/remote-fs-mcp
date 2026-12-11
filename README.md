@@ -44,16 +44,16 @@ npx --yes remote-fs-mcp --config /absolute/path/config.yaml
 
 接入后可以直接对 Agent 说（将 ID 换成自己的配置）：
 
-> 使用 remote-fs MCP 列出授权目录，在 reports-host/reports 中搜索 ERROR，包含压缩日志，再读取命中的文件。
+> 使用 remote-fs MCP 列出授权目录，在 reports-host/reports 中按时间找出最新的日志，统计今天 10:00–11:00 的 ERROR 分布，再按记录读取最集中那几分钟的报错堆栈。
 
 ## 工具
 
 | 工具 | 用途 | 权限 |
 | --- | --- | --- |
 | `list_mounts` | 离线列出授权挂载 | 无 |
-| `list_directory` / `stat_file` | 分页列目录、查看属性 | read |
-| `read_file` / `tail_file` | 分段读取文本、查看末尾 | read |
-| `search_files` | 按关键词和文件名模式搜索，可包含压缩日志 | read |
+| `list_directory` / `stat_file` | 列目录、按时间/大小排序、递归查找、查看属性 | read |
+| `read_file` / `tail_file` | 按偏移、行号或日志时间读取，查看末尾；.gz 透明解压 | read |
+| `search_files` | 多关键词搜索，按时间窗口二分定位，堆栈按记录匹配，统计时间线，游标续取 | read |
 | `read_archive` | 查看、读取或 tail gzip/tar/tar.gz/zip 内容 | read |
 | `write_file` | 创建、覆盖或追加文件 | write |
 | `create_directory` / `move_path` | 创建目录、重命名或移动 | write |
